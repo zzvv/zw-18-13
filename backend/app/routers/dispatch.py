@@ -1,24 +1,76 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from sqlalchemy import or_, and_
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, date
 from app.core.database import get_db
 from app.models.models import DispatchOrder, Vehicle, Driver
-from app.schemas.schemas import DispatchOrderOut, DispatchOrderCreate, DispatchAssign, DispatchStart, DispatchComplete
+from app.schemas.schemas import DispatchOrderOut, DispatchOrderCreate, DispatchAssign, DispatchStart, DispatchComplete, DispatchOrderPage
 from app.routers.auth import get_current_user, require_role
+import math
 
 router = APIRouter()
+
+ALLOWED_SORT_FIELDS = {
+    "created_at": DispatchOrder.created_at,
+    "order_no": DispatchOrder.order_no,
+    "destination": DispatchOrder.destination,
+    "applicant_name": DispatchOrder.applicant_name,
+    "status": DispatchOrder.status,
+    "planned_start": DispatchOrder.planned_start,
+}
 
 def gen_order_no(db: Session) -> str:
     now = datetime.now()
     count = db.query(DispatchOrder).filter(DispatchOrder.created_at >= now.replace(hour=0, minute=0, second=0)).count()
     return f"CC{now.strftime('%Y%m%d')}{str(count + 1).zfill(4)}"
 
-@router.get("", response_model=List[DispatchOrderOut])
-def list_dispatch(status: Optional[str] = None, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    q = db.query(DispatchOrder).order_by(DispatchOrder.created_at.desc())
-    if status: q = q.filter(DispatchOrder.status == status)
-    return q.all()
+@router.get("", response_model=DispatchOrderPage)
+def list_dispatch(
+    destination: Optional[str] = None,
+    applicant_name: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    status: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=200),
+    sort_by: str = Query("created_at"),
+    sort_order: str = Query("desc", regex="^(asc|desc)$"),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    q = db.query(DispatchOrder)
+    if destination:
+        q = q.filter(DispatchOrder.destination.like(f"%{destination}%"))
+    if applicant_name:
+        q = q.filter(DispatchOrder.applicant_name.like(f"%{applicant_name}%"))
+    if start_date:
+        q = q.filter(DispatchOrder.created_at >= datetime.combine(start_date, datetime.min.time()))
+    if end_date:
+        q = q.filter(DispatchOrder.created_at <= datetime.combine(end_date, datetime.max.time()))
+    if status:
+        q = q.filter(DispatchOrder.status == status)
+
+    total = q.count()
+
+    sort_column = ALLOWED_SORT_FIELDS.get(sort_by, DispatchOrder.created_at)
+    if sort_order == "desc":
+        q = q.order_by(sort_column.desc())
+    else:
+        q = q.order_by(sort_column.asc())
+
+    offset = (page - 1) * page_size
+    items = q.offset(offset).limit(page_size).all()
+
+    total_pages = math.ceil(total / page_size) if total > 0 else 0
+
+    return DispatchOrderPage(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
 
 @router.post("", response_model=DispatchOrderOut)
 def create_dispatch(data: DispatchOrderCreate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):

@@ -141,6 +141,13 @@ class DispatchComplete(BaseModel):
     toll_cost: Decimal = Decimal("0")
     parking_cost: Decimal = Decimal("0")
 
+class DispatchOrderPage(BaseModel):
+    items: List[DispatchOrderOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
 class MaintenanceRecordOut(BaseModel):
     id: int
     vehicle_id: int
